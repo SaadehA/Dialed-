@@ -1,25 +1,38 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { CatalogItem } from '../../CoffeeDataSet/Catalog';
-import { beanImages } from '../../CoffeeDataSet/beanImages';
-import { grinderImages } from '../../CoffeeDataSet/grinderImages';
-import { machineImages } from '../../CoffeeDataSet/machineImages';
+import { AddCatalogItemModal } from './AddCatalogItemModal';
+import type { CatalogItem, CatalogItemDraft, CatalogKind } from '../lib/catalog';
+import { getCatalogImageSource } from '../utils/catalogImage';
 import { formStyles, searchStyles } from '../theme/styles';
 
-export function SearchSelect({ label, placeholder, value, items, onChange, activeId, setActiveId, id, clearLabel }: {
+export function SearchSelect({ label, placeholder, value, items, loading = false, error, onChange, onSelect, activeId, setActiveId, id, clearLabel, kind, onCreateItem }: {
   label: string;
   placeholder: string;
   value: string;
   items: CatalogItem[];
+  loading?: boolean;
+  error?: string | null;
   onChange: (value: string) => void;
+  onSelect?: (value: string) => void;
   activeId: string | null;
-  setActiveId: (id: string | null) => void;
+  setActiveId: (id: string | null, expectedActiveId?: string) => void;
   id: string;
   clearLabel?: string;
+  kind: CatalogKind;
+  onCreateItem: (kind: CatalogKind, draft: CatalogItemDraft) => Promise<CatalogItem>;
 }) {
-  const [query, setQuery] = useState(value);
-  const [selectedName, setSelectedName] = useState(value);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [createVisible, setCreateVisible] = useState(false);
+  const [createFormKey, setCreateFormKey] = useState(0);
+  const query = draft ?? value;
+  const selectedName = items.find((item) => item.name.toLowerCase() === query.trim().toLowerCase())?.name || '';
   const open = activeId === id;
+  const canCreate = !loading && !!query.trim() && !items.some((item) => item.name.toLowerCase() === query.trim().toLowerCase());
+  const blurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+  }, []);
 
   const results = useMemo(() => {
     const search = query.trim().toLowerCase();
@@ -28,10 +41,24 @@ export function SearchSelect({ label, placeholder, value, items, onChange, activ
   }, [items, query]);
 
   const selectItem = (item: CatalogItem) => {
-    setQuery(item.name);
-    setSelectedName(item.name);
+    if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+    setDraft(null);
     setActiveId(null);
     onChange(item.name);
+    onSelect?.(item.name);
+  };
+
+  const dismissAfterBlur = () => {
+    blurTimeoutRef.current = setTimeout(() => {
+      setActiveId(null, id);
+    }, 100);
+  };
+
+  const handleCreated = (item: CatalogItem) => {
+    setDraft(null);
+    setActiveId(null);
+    onChange(item.name);
+    onSelect?.(item.name);
   };
 
   return (
@@ -42,13 +69,17 @@ export function SearchSelect({ label, placeholder, value, items, onChange, activ
           style={searchStyles.input}
           value={query}
           onChangeText={(text) => {
-            setQuery(text);
+            setDraft(text);
             setActiveId(id);
             const exact = items.find((item) => item.name.toLowerCase() === text.trim().toLowerCase());
-            setSelectedName(exact?.name || '');
             onChange(exact?.name || '');
+            if (exact) onSelect?.(exact.name);
           }}
-          onFocus={() => setActiveId(id)}
+          onFocus={() => {
+            if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+            setActiveId(id);
+          }}
+          onBlur={dismissAfterBlur}
           placeholder={placeholder}
           placeholderTextColor="#AAA298"
           autoCorrect={false}
@@ -61,8 +92,8 @@ export function SearchSelect({ label, placeholder, value, items, onChange, activ
             <Pressable
               style={searchStyles.item}
               onPressIn={() => {
-                setQuery('');
-                setSelectedName('');
+                if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+                setDraft(null);
                 setActiveId(null);
                 onChange('');
               }}
@@ -76,30 +107,61 @@ export function SearchSelect({ label, placeholder, value, items, onChange, activ
             nestedScrollEnabled
             showsVerticalScrollIndicator
           >
-            {results.map((item) => (
-            <Pressable key={item.id} style={[searchStyles.item, item.name === selectedName && searchStyles.itemSelected]} onPressIn={() => selectItem(item)}>
-              <View style={searchStyles.icon}>
-                {item.image && (beanImages[item.image] || grinderImages[item.image] || machineImages[item.image]) ? (
-                  <Image
-                    source={beanImages[item.image] || grinderImages[item.image] || machineImages[item.image]}
-                    style={searchStyles.iconImage}
-                    resizeMode="contain"
-                    accessibilityLabel={item.name}
-                  />
-                ) : (
-                  <Text style={searchStyles.iconText}>{item.name.slice(0, 1)}</Text>
-                )}
-              </View>
+            {results.map((item) => {
+              const imageSource = getCatalogImageSource(item.image);
+
+              return (
+                <Pressable key={item.id} style={[searchStyles.item, item.name === selectedName && searchStyles.itemSelected]} onPressIn={() => selectItem(item)}>
+                  <View style={searchStyles.icon}>
+                    {imageSource ? (
+                      <Image
+                        source={imageSource}
+                        style={searchStyles.iconImage}
+                        resizeMode="contain"
+                        accessibilityLabel={item.name}
+                      />
+                    ) : (
+                      <Text style={searchStyles.iconText}>{item.name.slice(0, 1)}</Text>
+                    )}
+                  </View>
+                  <View style={searchStyles.textWrap}>
+                    <Text style={searchStyles.name}>{item.name}</Text>
+                    {item.detail ? <Text style={searchStyles.detail}>{item.detail}</Text> : null}
+                  </View>
+                  <Text style={searchStyles.arrow}>›</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView> : <View style={searchStyles.noResults}><Text style={searchStyles.noResultsText}>{loading ? 'Loading catalog…' : error || 'No exact catalog match'}</Text></View>}
+          {canCreate ? (
+            <Pressable
+              style={searchStyles.item}
+              onPressIn={() => {
+                if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+                setActiveId(null);
+                setCreateFormKey((current) => current + 1);
+                setCreateVisible(true);
+              }}
+            >
+              <View style={searchStyles.icon}><Text style={searchStyles.iconText}>+</Text></View>
               <View style={searchStyles.textWrap}>
-                <Text style={searchStyles.name}>{item.name}</Text>
-                {item.detail ? <Text style={searchStyles.detail}>{item.detail}</Text> : null}
+                <Text style={searchStyles.name}>Add a {kind === 'beans' ? 'bean' : kind === 'grinders' ? 'grinder' : 'machine'}</Text>
+                <Text style={searchStyles.detail}>Add &quot;{query.trim()}&quot; to the catalog</Text>
               </View>
               <Text style={searchStyles.arrow}>›</Text>
             </Pressable>
-            ))}
-          </ScrollView> : <View style={searchStyles.noResults}><Text style={searchStyles.noResultsText}>No exact catalog match</Text></View>}
+          ) : null}
         </View>
       ) : null}
+      <AddCatalogItemModal
+        key={createFormKey}
+        visible={createVisible}
+        kind={kind}
+        initialName={query.trim()}
+        onClose={() => setCreateVisible(false)}
+        onCreate={(itemDraft) => onCreateItem(kind, itemDraft)}
+        onCreated={handleCreated}
+      />
     </View>
   );
 }

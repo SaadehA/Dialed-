@@ -1,12 +1,13 @@
 import React from 'react';
 import { Image, Pressable, ScrollView, Text, View } from 'react-native';
-import { coffeeBeans } from '../../CoffeeDataSet/Catalog';
-import { beanImages } from '../../CoffeeDataSet/beanImages';
+import type { Catalog } from '../lib/catalog';
 import { CoffeeEntry } from '../types';
 import { entryStyles, headerStyles, layoutStyles, shareStyles } from '../theme/styles';
 import { formatDate, ratio } from '../utils/coffee';
+import { getCatalogImageSource } from '../utils/catalogImage';
 
-export function MySharedDialsScreen({ entries, userId, loading, onOpenEntry }: {
+export function MySharedDialsScreen({ catalog, entries, userId, loading, onOpenEntry }: {
+  catalog: Catalog;
   entries: CoffeeEntry[];
   userId: string;
   loading: boolean;
@@ -30,8 +31,8 @@ export function MySharedDialsScreen({ entries, userId, loading, onOpenEntry }: {
           <Text style={layoutStyles.emptyText}>Mark a dial-in as shared to see it here.</Text>
         </View>
       ) : sharedEntries.map((entry) => {
-        const catalogItem = coffeeBeans.find((item) => item.name === entry.bean);
-        const image = catalogItem?.image ? beanImages[catalogItem.image] : undefined;
+        const catalogItem = catalog.beans.find((item) => item.name === entry.bean);
+        const image = getCatalogImageSource(catalogItem?.image);
         return (
           <Pressable key={entry.id} style={entryStyles.card} onPress={() => onOpenEntry(entry)}>
             <View style={entryStyles.top}>

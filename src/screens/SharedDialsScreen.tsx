@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Image, Pressable, ScrollView, Share, Text, TextInput, View } from 'react-native';
+import { Image, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { coffeeBeans, grinders, machines } from '../../CoffeeDataSet/Catalog';
-import { beanImages } from '../../CoffeeDataSet/beanImages';
+import type { Catalog, CatalogItem, CatalogItemDraft, CatalogKind } from '../lib/catalog';
 import { SearchSelect } from '../components/SearchSelect';
 import { CoffeeEntry, RoastLevel } from '../types';
 import { entryStyles, formStyles, headerStyles, layoutStyles, shareStyles } from '../theme/styles';
 import { ratio, formatDate } from '../utils/coffee';
 import { searchGlobalSharedEntries } from '../services/coffeeEntries';
+import { getCatalogImageSource } from '../utils/catalogImage';
 
 const roastLevels: RoastLevel[] = ['Light', 'Medium', 'Dark'];
 const filterStorageKey = 'dialed.sharedSearchFilters';
@@ -18,12 +18,24 @@ type SharedSearchFilters = {
   roast: RoastLevel | '';
 };
 
-export function SharedDialsScreen({ userId, onOpenEntry }: {
+export function SharedDialsScreen({ catalog, catalogLoading, catalogError, equipmentPreferences, equipmentPreferencesLoaded, userId, onOpenEntry, onAdd, onEquipmentSelected, onCreateCatalogItem }: {
+  catalog: Catalog;
+  catalogLoading: boolean;
+  catalogError: string | null;
+  equipmentPreferences: { grinder: string; machine: string };
+  equipmentPreferencesLoaded: boolean;
   userId: string;
   onOpenEntry: (entry: CoffeeEntry) => void;
+  onAdd: () => void;
+  onEquipmentSelected: (field: 'grinder' | 'machine', value: string) => void;
+  onCreateCatalogItem: (kind: CatalogKind, draft: CatalogItemDraft) => Promise<CatalogItem>;
 }) {
   const [query, setQuery] = useState('');
-  const [filters, setFilters] = useState<SharedSearchFilters>({ machine: '', grinder: '', roast: '' });
+  const [filters, setFilters] = useState<SharedSearchFilters>({
+    machine: equipmentPreferences.machine,
+    grinder: equipmentPreferences.grinder,
+    roast: '',
+  });
   const [filtersLoaded, setFiltersLoaded] = useState(false);
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
   const [results, setResults] = useState<CoffeeEntry[]>([]);
@@ -31,24 +43,37 @@ export function SharedDialsScreen({ userId, onOpenEntry }: {
   const [error, setError] = useState<string | null>(null);
   const [preferencesError, setPreferencesError] = useState<string | null>(null);
 
+  const setActiveFilter = (id: string | null, expectedActiveId?: string) =>
+    setActiveFilterId((current) => expectedActiveId && current !== expectedActiveId ? current : id);
+
   useEffect(() => {
+    if (!equipmentPreferencesLoaded || filtersLoaded) return;
     let active = true;
     AsyncStorage.getItem(filterStorageKey)
       .then((saved) => {
-        if (!active || !saved) return;
-
-        const parsed: unknown = JSON.parse(saved);
-        if (typeof parsed !== 'object' || parsed === null) return;
-        const stored = parsed as Record<string, unknown>;
-        const roast = roastLevels.find((level) => level === stored.roast) || '';
+        if (!active) return;
+        let roast: RoastLevel | '' = '';
+        if (saved) {
+          const parsed: unknown = JSON.parse(saved);
+          if (typeof parsed !== 'object' || parsed === null) {
+            throw new Error('Saved search filters are invalid.');
+          }
+          const stored = parsed as Record<string, unknown>;
+          roast = roastLevels.find((level) => level === stored.roast) || '';
+        }
         setFilters({
-          machine: typeof stored.machine === 'string' ? stored.machine : '',
-          grinder: typeof stored.grinder === 'string' ? stored.grinder : '',
+          machine: equipmentPreferences.machine,
+          grinder: equipmentPreferences.grinder,
           roast,
         });
       })
       .catch((storageError: unknown) => {
         if (active) {
+          setFilters((current) => ({
+            ...current,
+            machine: equipmentPreferences.machine,
+            grinder: equipmentPreferences.grinder,
+          }));
           setPreferencesError(storageError instanceof Error ? storageError.message : 'Unable to restore recent filters.');
         }
       })
@@ -59,7 +84,7 @@ export function SharedDialsScreen({ userId, onOpenEntry }: {
     return () => {
       active = false;
     };
-  }, []);
+  }, [equipmentPreferences, equipmentPreferencesLoaded, filtersLoaded]);
 
   useEffect(() => {
     if (!filtersLoaded) return;
@@ -122,17 +147,20 @@ export function SharedDialsScreen({ userId, onOpenEntry }: {
   return (
     <ScrollView contentContainerStyle={layoutStyles.scroll} keyboardShouldPersistTaps="handled">
       <View style={headerStyles.container}><View><Text style={headerStyles.eyebrow}>COMMUNITY</Text><Text style={headerStyles.title}>Shared dials</Text></View></View>
-      <TextInput
-        style={shareStyles.search}
+      <SearchSelect
+        label="BEAN"
+        placeholder="Search coffee beans"
         value={query}
-        onChangeText={(text) => {
-          setActiveFilterId(null);
-          setQuery(text);
-        }}
-        onFocus={() => setActiveFilterId(null)}
-        placeholder="Search beans, notes, or brew ratio"
-        placeholderTextColor="#AAA298"
-        autoCorrect={false}
+        items={catalog.beans}
+        loading={catalogLoading}
+        error={catalogError}
+        onChange={setQuery}
+        activeId={activeFilterId}
+        setActiveId={setActiveFilter}
+        id="shared-bean"
+        clearLabel="All beans"
+        kind="beans"
+        onCreateItem={onCreateCatalogItem}
       />
       {filtersLoaded ? (
         <>
@@ -143,12 +171,17 @@ export function SharedDialsScreen({ userId, onOpenEntry }: {
                 label="MACHINE"
                 placeholder="Any machine"
                 value={filters.machine}
-                items={machines}
+                items={catalog.machines}
+                loading={catalogLoading}
+                error={catalogError}
                 onChange={(value) => updateFilter('machine', value)}
+                onSelect={(value) => onEquipmentSelected('machine', value)}
                 activeId={activeFilterId}
-                setActiveId={setActiveFilterId}
+                setActiveId={setActiveFilter}
                 id="shared-machine"
                 clearLabel="All machines"
+                kind="machines"
+                onCreateItem={onCreateCatalogItem}
               />
             </View>
             <View style={formStyles.fieldHalf}>
@@ -156,12 +189,17 @@ export function SharedDialsScreen({ userId, onOpenEntry }: {
                 label="GRINDER"
                 placeholder="Any grinder"
                 value={filters.grinder}
-                items={grinders}
+                items={catalog.grinders}
+                loading={catalogLoading}
+                error={catalogError}
                 onChange={(value) => updateFilter('grinder', value)}
+                onSelect={(value) => onEquipmentSelected('grinder', value)}
                 activeId={activeFilterId}
-                setActiveId={setActiveFilterId}
+                setActiveId={setActiveFilter}
                 id="shared-grinder"
                 clearLabel="All grinders"
+                kind="grinders"
+                onCreateItem={onCreateCatalogItem}
               />
             </View>
           </View>
@@ -199,13 +237,13 @@ export function SharedDialsScreen({ userId, onOpenEntry }: {
       ) : loading ? (
         <View style={layoutStyles.emptyState}><Text style={layoutStyles.emptyText}>Searching shared dials…</Text></View>
       ) : results.length === 0 ? (
-        <View style={layoutStyles.emptyState}><Text style={layoutStyles.emptyIcon}>◎</Text><Text style={layoutStyles.emptyTitle}>No shared dials found</Text><Text style={layoutStyles.emptyText}>Try another bean or note, or adjust your filters.</Text></View>
+        <View style={layoutStyles.emptyState}><Text style={layoutStyles.emptyIcon}>◎</Text><Text style={layoutStyles.emptyTitle}>No shared dials found</Text><Text style={layoutStyles.emptyText}>Try another bean or adjust your filters.</Text><Text style={layoutStyles.emptyText}>Can’t find what you’re looking for? Log a dial.</Text></View>
       ) : results.map((entry) => (
-        <Pressable key={entry.id} style={entryStyles.card} onPress={() => onOpenEntry(entry)}>
+        <Pressable key={entry.id} style={entryStyles.card} onPress={() => { setActiveFilter(null); onOpenEntry(entry); }}>
           <View style={entryStyles.top}>
             {(() => {
-              const catalogItem = coffeeBeans.find((item) => item.name === entry.bean);
-              const image = catalogItem?.image ? beanImages[catalogItem.image] : undefined;
+              const catalogItem = catalog.beans.find((item) => item.name === entry.bean);
+              const image = getCatalogImageSource(catalogItem?.image);
               return (
                 <View style={entryStyles.beanMark}>
                   {image ? (
@@ -223,10 +261,13 @@ export function SharedDialsScreen({ userId, onOpenEntry }: {
           {entry.notes ? <Text style={shareStyles.notes}>{entry.notes}</Text> : null}
           <View style={entryStyles.bottom}>
             <Text style={entryStyles.detail}>{entry.input}g → {entry.output}g</Text><Text style={entryStyles.date}>{formatDate(entry.date)}</Text>
-            <Pressable style={shareStyles.button} onPress={() => void shareEntry(entry)}><Text style={shareStyles.buttonText}>Share</Text></Pressable>
+            <Pressable style={shareStyles.button} onPress={() => { setActiveFilter(null); void shareEntry(entry); }}><Text style={shareStyles.buttonText}>Share</Text></Pressable>
           </View>
         </Pressable>
       ))}
+      <Pressable style={formStyles.saveButton} onPress={onAdd}>
+        <Text style={formStyles.saveButtonText}>+ Add a dial</Text>
+      </Pressable>
     </ScrollView>
   );
 }

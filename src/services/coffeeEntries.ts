@@ -15,6 +15,7 @@ type CoffeeEntryRow = {
   tasting_notes: string | null;
   ratio_label: string;
   is_shared: boolean;
+  saved_from_community?: boolean;
   shared_at: string | null;
   created_at: string;
 };
@@ -32,6 +33,7 @@ function mapRowToEntry(row: CoffeeEntryRow): CoffeeEntry {
     output: String(row.output_grams),
     notes: row.tasting_notes ?? '',
     shared: row.is_shared,
+    savedFromCommunity: row.saved_from_community ?? false,
     date: row.created_at.slice(0, 10),
   };
 }
@@ -47,7 +49,11 @@ export async function fetchMyEntries(userId: string): Promise<CoffeeEntry[]> {
   return (data as CoffeeEntryRow[]).map(mapRowToEntry);
 }
 
-export async function createCoffeeEntry(form: DialInForm, userId: string): Promise<CoffeeEntry> {
+export async function createCoffeeEntry(
+  form: DialInForm,
+  userId: string,
+  options: { savedFromCommunity?: boolean } = {},
+): Promise<CoffeeEntry> {
   const { data, error } = await getSupabaseClient()
     .from('coffee_entries')
     .insert({
@@ -61,12 +67,27 @@ export async function createCoffeeEntry(form: DialInForm, userId: string): Promi
       output_grams: Number(form.output),
       tasting_notes: form.notes.trim() || null,
       is_shared: form.shared,
+      saved_from_community: options.savedFromCommunity ?? false,
     })
     .select()
     .single();
 
   if (error) throw error;
   return mapRowToEntry(data as CoffeeEntryRow);
+}
+
+export async function saveSharedEntryToJournal(entry: CoffeeEntry, userId: string): Promise<CoffeeEntry> {
+  return createCoffeeEntry({
+    bean: entry.bean,
+    roast: entry.roast,
+    grinder: entry.grinder,
+    machine: entry.machine,
+    grindSize: entry.grindSize,
+    input: entry.input,
+    output: entry.output,
+    notes: entry.notes,
+    shared: false,
+  }, userId, { savedFromCommunity: true });
 }
 
 export async function updateCoffeeEntry(id: string, form: DialInForm): Promise<CoffeeEntry> {
@@ -117,9 +138,7 @@ export async function searchGlobalSharedEntries(
 
   const trimmed = query.trim();
   if (trimmed) {
-    req = req.or(
-      `bean_name.ilike.%${trimmed}%,ratio_label.ilike.%${trimmed}%,tasting_notes.ilike.%${trimmed}%`,
-    );
+    req = req.ilike('bean_name', `%${trimmed}%`);
   }
 
   const { data, error } = await req;

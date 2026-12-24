@@ -1,12 +1,13 @@
 import React, { useMemo } from 'react';
 import { Image, Pressable, ScrollView, Text, View } from 'react-native';
-import { coffeeBeans } from '../../CoffeeDataSet/Catalog';
-import { beanImages } from '../../CoffeeDataSet/beanImages';
+import type { Catalog } from '../lib/catalog';
 import { CoffeeEntry, LocalAccount } from '../types';
 import { entryStyles, headerStyles, layoutStyles, summaryStyles } from '../theme/styles';
 import { formatDate, ratio } from '../utils/coffee';
+import { getCatalogImageSource } from '../utils/catalogImage';
 
-export function JournalScreen({ entries, account, onAdd, onOpenEntry, onOpenProfile }: {
+export function JournalScreen({ catalog, entries, account, onAdd, onOpenEntry, onOpenProfile }: {
+  catalog: Catalog;
   entries: CoffeeEntry[];
   account: LocalAccount | null;
   onAdd: () => void;
@@ -43,8 +44,8 @@ export function JournalScreen({ entries, account, onAdd, onOpenEntry, onOpenProf
         <Pressable key={entry.id} style={entryStyles.card} onPress={() => onOpenEntry(entry)}>
           <View style={entryStyles.top}>
             {(() => {
-              const catalogItem = coffeeBeans.find((item) => item.name === entry.bean);
-              const image = catalogItem?.image ? beanImages[catalogItem.image] : undefined;
+              const catalogItem = catalog.beans.find((item) => item.name === entry.bean);
+              const image = getCatalogImageSource(catalogItem?.image);
               return (
                 <View style={entryStyles.beanMark}>
                   {image ? (

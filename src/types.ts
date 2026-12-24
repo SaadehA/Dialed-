@@ -19,6 +19,7 @@ export type CoffeeEntry = {
   output: string;
   notes: string;
   shared?: boolean;
+  savedFromCommunity?: boolean;
   date: string;
   authorName?: string;
   authorEmail?: string;

@@ -1,10 +1,12 @@
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useState } from 'react';
-import { Alert, SafeAreaView } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, { useEffect, useRef, useState } from 'react';
+import { Alert, SafeAreaView, Text, View } from 'react-native';
 import type { User } from '@supabase/supabase-js';
 import { BottomNav } from './components/BottomNav';
 import { EntryDetailsModal } from './components/EntryDetailsModal';
 import { ProfileModal } from './components/ProfileModal';
+import { createCatalogItem, getCatalog, type Catalog, type CatalogItem, type CatalogItemDraft, type CatalogKind } from './lib/catalog';
 import { getSupabaseClient, supabase } from './lib/supabase';
 import { AddDialInScreen, DialInForm } from './screens/AddDialInScreen';
 import { AuthScreen } from './screens/AuthScreen';
@@ -15,6 +17,7 @@ import {
   createCoffeeEntry,
   deleteCoffeeEntry,
   fetchMyEntries,
+  saveSharedEntryToJournal,
   updateCoffeeEntry,
 } from './services/coffeeEntries';
 import { layoutStyles } from './theme/styles';
@@ -32,12 +35,24 @@ const emptyForm: DialInForm = {
   shared: false,
 };
 
+const equipmentPreferencesKey = 'dialed.equipmentPreferences';
+const previousSearchFiltersKey = 'dialed.sharedSearchFilters';
+
 export default function App() {
+  const [catalog, setCatalog] = useState<Catalog>({
+    beans: [],
+    grinders: [],
+    machines: [],
+  });
+  const [catalogLoading, setCatalogLoading] = useState(Boolean(supabase));
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [entries, setEntries] = useState<CoffeeEntry[]>([]);
+  const [equipmentPreferences, setEquipmentPreferences] = useState({ grinder: '', machine: '' });
+  const [equipmentPreferencesLoaded, setEquipmentPreferencesLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>('journal');
   const [form, setForm] = useState<DialInForm>(emptyForm);
   const [selected, setSelected] = useState<CoffeeEntry | null>(null);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeId, setActiveIdState] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [entriesLoading, setEntriesLoading] = useState(false);
   const [authReady, setAuthReady] = useState(!supabase);
@@ -51,7 +66,120 @@ export default function App() {
   );
   const [showAccount, setShowAccount] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [savingSharedEntryId, setSavingSharedEntryId] = useState<string | null>(null);
+  const [savedSharedEntryIds, setSavedSharedEntryIds] = useState<string[]>([]);
   const userId = user?.id;
+  const equipmentPreferencesRef = useRef(equipmentPreferences);
+  const setActiveId = (id: string | null, expectedActiveId?: string) =>
+    setActiveIdState((current) => expectedActiveId && current !== expectedActiveId ? current : id);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      AsyncStorage.getItem(equipmentPreferencesKey),
+      AsyncStorage.getItem(previousSearchFiltersKey),
+    ])
+      .then(([savedPreferences, previousSearchFilters]) => {
+        const preferences = { grinder: '', machine: '' };
+        if (savedPreferences) {
+          const parsed: unknown = JSON.parse(savedPreferences);
+          if (typeof parsed !== 'object' || parsed === null) {
+            throw new Error('Saved equipment preferences are invalid.');
+          }
+          const saved = parsed as Record<string, unknown>;
+          preferences.grinder = typeof saved.grinder === 'string' ? saved.grinder : '';
+          preferences.machine = typeof saved.machine === 'string' ? saved.machine : '';
+        }
+        if (previousSearchFilters && (!preferences.grinder || !preferences.machine)) {
+          const parsed: unknown = JSON.parse(previousSearchFilters);
+          if (typeof parsed !== 'object' || parsed === null) {
+            throw new Error('Saved search filters are invalid.');
+          }
+          const saved = parsed as Record<string, unknown>;
+          preferences.grinder ||= typeof saved.grinder === 'string' ? saved.grinder : '';
+          preferences.machine ||= typeof saved.machine === 'string' ? saved.machine : '';
+        }
+
+        const loadedPreferences = {
+          grinder: equipmentPreferencesRef.current.grinder || preferences.grinder,
+          machine: equipmentPreferencesRef.current.machine || preferences.machine,
+        };
+        if (active) {
+          equipmentPreferencesRef.current = loadedPreferences;
+          setEquipmentPreferences(loadedPreferences);
+          setForm((current) => ({
+            ...current,
+            grinder: current.grinder || loadedPreferences.grinder,
+            machine: current.machine || loadedPreferences.machine,
+          }));
+        }
+        if (active && !savedPreferences && (preferences.grinder || preferences.machine)) {
+          void AsyncStorage.setItem(equipmentPreferencesKey, JSON.stringify(loadedPreferences))
+            .catch((error: unknown) => {
+              Alert.alert(
+                'Unable to save equipment preferences',
+                error instanceof Error ? error.message : 'Your equipment preferences could not be saved.',
+              );
+            });
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          Alert.alert(
+            'Unable to restore equipment preferences',
+            error instanceof Error ? error.message : 'Your equipment preferences could not be restored.',
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setEquipmentPreferencesLoaded(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !authReady || !userId) return;
+
+    let active = true;
+    getCatalog()
+      .then((loadedCatalog) => {
+        if (active) {
+          setCatalog(loadedCatalog);
+          const emptyCatalogs = [
+            loadedCatalog.beans.length === 0 ? 'Beans' : null,
+            loadedCatalog.grinders.length === 0 ? 'Grinders' : null,
+            loadedCatalog.machines.length === 0 ? 'Machines' : null,
+          ].filter((table): table is string => table !== null);
+          setCatalogError(
+            emptyCatalogs.length > 0
+              ? `No rows were returned from ${emptyCatalogs.join(', ')}. Check the table's SELECT policy and Data API access.`
+              : null,
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          const message = error instanceof Error
+            ? error.message
+            : 'The catalog could not be loaded from Supabase.';
+          setCatalogError(message);
+          Alert.alert(
+            'Unable to load catalog',
+            message,
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setCatalogLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [authReady, userId]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -114,6 +242,46 @@ export default function App() {
   const update = (key: keyof DialInForm, value: string | boolean) =>
     setForm((current) => ({ ...current, [key]: value }));
 
+  const rememberEquipment = (field: 'grinder' | 'machine', value: string) => {
+    if (!value) return;
+    const nextPreferences = { ...equipmentPreferencesRef.current, [field]: value };
+    equipmentPreferencesRef.current = nextPreferences;
+    setEquipmentPreferences(nextPreferences);
+    void AsyncStorage.setItem(equipmentPreferencesKey, JSON.stringify(nextPreferences))
+      .catch((error: unknown) => {
+        Alert.alert(
+          'Unable to save equipment preferences',
+          error instanceof Error ? error.message : 'Your equipment preferences could not be saved.',
+        );
+      });
+  };
+
+  const rememberSearchEquipment = (field: 'grinder' | 'machine', value: string) => {
+    rememberEquipment(field, value);
+    setForm((current) => ({ ...current, [field]: value }));
+  };
+
+  const addCatalogItem = async (kind: CatalogKind, draft: CatalogItemDraft): Promise<CatalogItem> => {
+    if (!userId) throw new Error('Sign in before adding to the catalog.');
+    const name = draft.name.trim();
+    if (catalog[kind].some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`A ${kind === 'beans' ? 'bean' : kind === 'grinders' ? 'grinder' : 'machine'} with that name is already in the catalog.`);
+    }
+
+    const created = await createCatalogItem(kind, draft, userId);
+    setCatalog((current) => ({
+      ...current,
+      [kind]: [...current[kind], created].sort((left, right) => left.name.localeCompare(right.name)),
+    }));
+    return created;
+  };
+
+  const getNewEntryForm = (): DialInForm => ({
+    ...emptyForm,
+    grinder: equipmentPreferencesRef.current.grinder,
+    machine: equipmentPreferencesRef.current.machine,
+  });
+
   const account: LocalAccount | null = user
     ? {
         name:
@@ -154,7 +322,7 @@ export default function App() {
         setEntries((current) => [created, ...current]);
       }
 
-      setForm(emptyForm);
+      setForm(getNewEntryForm());
       setEditingEntryId(null);
       setTab('journal');
     } catch (error) {
@@ -179,6 +347,30 @@ export default function App() {
         'Unable to delete dial-in',
         error instanceof Error ? error.message : 'Your entry could not be deleted.',
       );
+    }
+  };
+
+  const saveSharedEntry = async (entry: CoffeeEntry) => {
+    if (!userId) {
+      return Alert.alert('Sign in required', 'Sign in before saving a dial-in.');
+    }
+    if (!entry.shared || entry.userId === userId) {
+      return Alert.alert('Not available', 'Only shared dials from other brewers can be saved.');
+    }
+    if (savedSharedEntryIds.includes(entry.id)) return;
+
+    setSavingSharedEntryId(entry.id);
+    try {
+      const savedEntry = await saveSharedEntryToJournal(entry, userId);
+      setEntries((current) => [savedEntry, ...current]);
+      setSavedSharedEntryIds((current) => [...current, entry.id]);
+    } catch (error) {
+      Alert.alert(
+        'Unable to save to journal',
+        error instanceof Error ? error.message : 'The shared dial could not be saved to your journal.',
+      );
+    } finally {
+      setSavingSharedEntryId(null);
     }
   };
 
@@ -248,9 +440,10 @@ export default function App() {
       const { error } = await supabase.auth.signOut({ scope: 'local' });
       setShowAccount(false);
       setSelected(null);
-      setForm(emptyForm);
+      setForm(getNewEntryForm());
       setEditingEntryId(null);
       setEntries([]);
+      setSavedSharedEntryIds([]);
       setTab('journal');
       if (error) Alert.alert('Signed out on this device', error.message);
     } catch (error) {
@@ -279,18 +472,25 @@ export default function App() {
         }}
       />
     ) : null;
+  } else if (tab === 'add' && !equipmentPreferencesLoaded) {
+    content = <View style={layoutStyles.emptyState}><Text style={layoutStyles.emptyText}>Loading equipment preferences…</Text></View>;
   } else if (tab === 'add') {
     content = (
       <AddDialInScreen
+        catalog={catalog}
+        catalogLoading={catalogLoading}
+        catalogError={catalogError}
         form={form}
         update={update}
+        onEquipmentSelected={rememberEquipment}
+        onCreateCatalogItem={addCatalogItem}
         activeId={activeId}
         setActiveId={setActiveId}
         isEditing={!!editingEntryId}
         onClose={() => {
           setActiveId(null);
           setEditingEntryId(null);
-          setForm(emptyForm);
+          setForm(getNewEntryForm());
           setTab('journal');
         }}
         onSave={() => {
@@ -300,12 +500,13 @@ export default function App() {
       />
     );
   } else if (tab === 'shared') {
-    content = <MySharedDialsScreen entries={entries} userId={user.id} loading={entriesLoading} onOpenEntry={setSelected} />;
+    content = <MySharedDialsScreen catalog={catalog} entries={entries} userId={user.id} loading={entriesLoading} onOpenEntry={setSelected} />;
   } else if (tab === 'Search') {
-    content = <SharedDialsScreen userId={user.id} onOpenEntry={setSelected} />;
+    content = <SharedDialsScreen catalog={catalog} catalogLoading={catalogLoading} catalogError={catalogError} equipmentPreferences={equipmentPreferences} equipmentPreferencesLoaded={equipmentPreferencesLoaded} userId={user.id} onOpenEntry={setSelected} onAdd={() => setTab('add')} onEquipmentSelected={rememberSearchEquipment} onCreateCatalogItem={addCatalogItem} />;
   } else {
     content = (
       <JournalScreen
+        catalog={catalog}
         entries={entries}
         account={account}
         onAdd={() => setTab('add')}
@@ -321,11 +522,16 @@ export default function App() {
       {content}
       {tab !== 'add' && user && <BottomNav tab={tab} onChange={setTab} />}
       <EntryDetailsModal
+        catalog={catalog}
         entry={selected}
+        currentUserId={userId}
         currentUserEmail={account?.email}
+        isSaving={selected ? savingSharedEntryId === selected.id : false}
+        isSaved={selected ? savedSharedEntryIds.includes(selected.id) : false}
         onClose={() => setSelected(null)}
         onDelete={deleteEntry}
         onEdit={editEntry}
+        onSave={saveSharedEntry}
       />
       <ProfileModal visible={showAccount} account={account} onClose={() => setShowAccount(false)} onSignOut={signOut} />
     </SafeAreaView>

@@ -12,7 +12,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { CatalogItem, coffeeBeans, grinders, machines } from './CoffeeDataSet/Catalog';
+import { getCatalog, type Catalog, type CatalogItem } from './src/lib/catalog';
 
 const STORAGE_KEY = '@dialed_entries';
 const ACCOUNT_KEY = '@dialed_account';
@@ -156,6 +156,11 @@ function SearchSelect({
 }
 
 export default function App() {
+  const [catalog, setCatalog] = useState<Catalog>({
+    beans: [],
+    grinders: [],
+    machines: [],
+  });
   const [entries, setEntries] = useState<CoffeeEntry[]>([]);
   const [tab, setTab] = useState<'journal' | 'add' | 'beans'>('journal');
   const [form, setForm] = useState(emptyForm);
@@ -170,6 +175,26 @@ export default function App() {
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [showAccount, setShowAccount] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    getCatalog()
+      .then((loadedCatalog) => {
+        if (active) setCatalog(loadedCatalog);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          Alert.alert(
+            'Unable to load catalog',
+            error instanceof Error ? error.message : 'The catalog could not be loaded from Supabase.',
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -366,7 +391,7 @@ export default function App() {
       </View>
 
       <Text style={styles.fieldLabel}>BEAN</Text>
-      <SearchSelect label="BEAN" placeholder="Search coffee beans" value={form.bean} items={coffeeBeans} onChange={(value) => update('bean', value)} activeId={activeId} setActiveId={setActiveId} id="bean" />
+      <SearchSelect label="BEAN" placeholder="Search coffee beans" value={form.bean} items={catalog.beans} onChange={(value) => update('bean', value)} activeId={activeId} setActiveId={setActiveId} id="bean" />
 
       <Text style={styles.fieldLabel}>ROAST LEVEL</Text>
       <View style={styles.segmentRow}>{['Light', 'Medium', 'Dark'].map((level) => (
@@ -376,11 +401,11 @@ export default function App() {
       ))}</View>
 
       <View style={styles.fieldGrid}>
-        <View style={styles.fieldHalf}><SearchSelect label="GRINDER" placeholder="Search grinders" value={form.grinder} items={grinders} onChange={(value) => update('grinder', value)} activeId={activeId} setActiveId={setActiveId} id="grinder" /></View>
+        <View style={styles.fieldHalf}><SearchSelect label="GRINDER" placeholder="Search grinders" value={form.grinder} items={catalog.grinders} onChange={(value) => update('grinder', value)} activeId={activeId} setActiveId={setActiveId} id="grinder" /></View>
         <View style={styles.fieldHalf}><Text style={styles.fieldLabel}>GRIND SIZE</Text><TextInput style={styles.input} value={form.grindSize} onChangeText={(v) => update('grindSize', v)} onFocus={() => setActiveId(null)} placeholder="27 clicks" placeholderTextColor="#B3A89F" /></View>
       </View>
 
-      <SearchSelect label="MACHINE" placeholder="Search machines" value={form.machine} items={machines} onChange={(value) => update('machine', value)} activeId={activeId} setActiveId={setActiveId} id="machine" />
+      <SearchSelect label="MACHINE" placeholder="Search machines" value={form.machine} items={catalog.machines} onChange={(value) => update('machine', value)} activeId={activeId} setActiveId={setActiveId} id="machine" />
 
       <View style={styles.fieldGrid}>
         <View style={styles.fieldHalf}><Text style={styles.fieldLabel}>INPUT</Text><View style={styles.unitInput}><TextInput style={styles.unitText} keyboardType="decimal-pad" value={form.input} onChangeText={(v) => update('input', v)} onFocus={() => setActiveId(null)} placeholder="18" placeholderTextColor="#B3A89F" /><Text style={styles.unit}>g</Text></View></View>
